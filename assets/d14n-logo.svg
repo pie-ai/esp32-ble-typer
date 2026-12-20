@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="d14n">
+  <!-- Logo für das Produkt d14n: gleichwertige Peers ohne Zentrum ("decentralization"). -->
+  <!-- Monochrom: nutzt currentColor und passt sich so Farbe/Dark-Mode an. -->
+  <path d="M24 12 13 34" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  <path d="M24 12 35 34" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  <path d="M13 34 35 34" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="24" cy="11" r="6" fill="currentColor"/>
+  <circle cx="12" cy="35" r="6" fill="currentColor"/>
+  <circle cx="36" cy="35" r="6" fill="currentColor"/>
+</svg>
