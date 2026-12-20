@@ -1,3 +1,4 @@
 /target
 /.embuild
 /sdkconfig
+/wifi_pass.txt

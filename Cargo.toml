@@ -17,7 +17,12 @@ opt-level = "z"
 
 [dependencies]
 log = "0.4"
+anyhow = "1"
 esp-idf-svc = "0.54"
 
 [build-dependencies]
 embuild = "0.33"
+
+# mDNS responder (typer.local) is an ESP-IDF managed component
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "1.*" }
