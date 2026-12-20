@@ -1,0 +1,3 @@
+# Rust std needs a larger main task stack than the ESP-IDF default
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16000
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
