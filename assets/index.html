@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BLE-Typer</title>
+<link rel="stylesheet" href="/d14n.min.css">
+<style>
+  main { max-width: 48rem; padding-block: 1.5rem; }
+  textarea { min-height: 14rem; font-family: ui-monospace, monospace; }
+  .row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  .row > .d14n-field { flex: 1 1 10rem; }
+  .dev { border-top: 1px solid currentColor; padding-top: .75rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main class="d14n-container d14n-stack">
+  <header class="d14n-brand">
+    <img class="d14n-brand__logo" src="/logo.svg" alt="">
+    <span class="d14n-brand__title" id="name">BLE-Typer</span>
+    <span class="d14n-brand__subtitle" id="conn">…</span>
+  </header>
+
+  <p class="d14n-error" id="msg" role="alert" hidden></p>
+
+  <article class="d14n-card d14n-stack">
+    <h2 class="d14n-card__title">Text senden</h2>
+    <div class="row">
+      <div class="d14n-field">
+        <label class="d14n-label" for="target">Zielgerät</label>
+        <select class="d14n-select" id="target"></select>
+      </div>
+      <div class="d14n-field">
+        <label class="d14n-label" for="tempo">Tempo</label>
+        <select class="d14n-select" id="tempo">
+          <option value="0">Langsam</option><option value="1">Normal</option><option value="2">Schnell</option>
+        </select>
+      </div>
+    </div>
+    <div class="d14n-field">
+      <label class="d14n-label" for="text">Text</label>
+      <textarea class="d14n-textarea" id="text" spellcheck="false" placeholder="Text eingeben oder einfügen …"></textarea>
+      <p class="d14n-hint" id="check"></p>
+    </div>
+    <label class="d14n-check"><input type="checkbox" id="enter"> Enter am Ende</label>
+    <div class="d14n-cluster">
+      <button class="d14n-btn d14n-btn--primary" id="send">Senden</button>
+      <button class="d14n-btn" id="resume" hidden>Fortsetzen</button>
+      <button class="d14n-btn" id="cancel" hidden>Abbrechen</button>
+    </div>
+    <p class="d14n-hint" id="progress" aria-live="polite"></p>
+  </article>
+
+  <article class="d14n-card d14n-stack">
+    <h2 class="d14n-card__title">Tasten</h2>
+    <div class="d14n-cluster" id="keys">
+      <button class="d14n-btn" data-k="enter">Enter</button>
+      <button class="d14n-btn" data-k="tab">Tab</button>
+      <button class="d14n-btn" data-k="esc">Esc</button>
+      <button class="d14n-btn" data-k="backspace">⌫</button>
+      <button class="d14n-btn" data-k="left" aria-label="Pfeil links">←</button>
+      <button class="d14n-btn" data-k="up" aria-label="Pfeil hoch">↑</button>
+      <button class="d14n-btn" data-k="down" aria-label="Pfeil runter">↓</button>
+      <button class="d14n-btn" data-k="right" aria-label="Pfeil rechts">→</button>
+      <button class="d14n-btn" data-k="selectall">Alles markieren</button>
+    </div>
+  </article>
+
+  <article class="d14n-card d14n-stack">
+    <h2 class="d14n-card__title">Geräte</h2>
+    <div class="d14n-stack" id="devices"></div>
+    <div class="d14n-cluster">
+      <button class="d14n-btn d14n-btn--primary" id="pair">Kopplung erlauben</button>
+      <button class="d14n-btn d14n-btn--ghost" id="delall">Alle Kopplungen löschen</button>
+    </div>
+    <p class="d14n-hint" id="pairing"></p>
+  </article>
+
+  <article class="d14n-card d14n-stack">
+    <h2 class="d14n-card__title">WLAN-Passwort</h2>
+    <div class="d14n-field">
+      <label class="d14n-label" for="pw">Neues Passwort</label>
+      <input class="d14n-input" id="pw" type="text" minlength="8" maxlength="63" autocomplete="off">
+      <p class="d14n-hint">8–63 Zeichen (ASCII). Das Gerät startet danach neu, alle WLAN-Verbindungen werden getrennt.</p>
+    </div>
+    <div><button class="d14n-btn" id="savepw">Speichern</button></div>
+  </article>
+</main>
+
+<script>
+const OS = ["Windows", "Windows (HexNumpad)", "Linux", "macOS", "iOS", "Android"];
+const $ = s => document.querySelector(s);
+let st = null, devSig = "", checkTimer = 0;
+
+function msg(text) { $("#msg").textContent = text || ""; $("#msg").hidden = !text; }
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", body: body ?? "" });
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r;
+}
+async function act(url, body) {
+  try { msg(""); await post(url, body); await refresh(); } catch (e) { msg(e.message); }
+}
+const q = o => "?" + new URLSearchParams(o).toString();
+const target = () => st && st.devices.find(d => d.id === st.target);
+
+function renderDevices() {
+  const sig = JSON.stringify(st.devices) + st.target;
+  if (sig === devSig) return;
+  devSig = sig;
+  const sel = $("#target");
+  sel.replaceChildren(new Option("– kein Ziel –", ""));
+  const box = $("#devices");
+  box.replaceChildren();
+  if (!st.devices.length) box.append(Object.assign(document.createElement("p"), { textContent: "Noch kein Gerät gekoppelt." }));
+  for (const d of st.devices) {
+    sel.append(new Option(d.name, d.id, false, d.id === st.target));
+    const row = document.createElement("div");
+    row.className = "dev row";
+    row.innerHTML = `
+      <div class="d14n-field"><label class="d14n-label">Name</label><input class="d14n-input" maxlength="40"></div>
+      <div class="d14n-field"><label class="d14n-label">Ziel-OS</label><select class="d14n-select"></select></div>
+      <div class="d14n-cluster"><button class="d14n-btn">Speichern</button><button class="d14n-btn d14n-btn--ghost">Löschen</button></div>`;
+    const [name, os] = [row.querySelector("input"), row.querySelector("select")];
+    name.value = d.name;
+    OS.forEach((l, i) => os.append(new Option(l, i, false, i === d.os)));
+    const [save, del] = row.querySelectorAll("button");
+    save.onclick = () => act("/device" + q({ id: d.id, name: name.value, os: os.value, tempo: d.tempo }));
+    del.onclick = () => confirmDelete(d) && act("/device/delete" + q({ id: d.id }));
+    box.append(row);
+  }
+  sel.value = st.target || "";
+  const t = target();
+  $("#tempo").value = t ? t.tempo : 1;
+  scheduleCheck(0);
+}
+
+// Native confirm() blocks the page; a second click within 3 s confirms instead.
+let pendingDelete = null;
+function confirmDelete(d) {
+  if (pendingDelete === d.id) { pendingDelete = null; return true; }
+  pendingDelete = d.id;
+  msg(`„${d.name}“ wirklich löschen? Zum Bestätigen nochmal auf Löschen klicken.`);
+  setTimeout(() => { if (pendingDelete === d.id) { pendingDelete = null; msg(""); } }, 3000);
+  return false;
+}
+
+function render() {
+  $("#name").textContent = st.name;
+  document.title = st.name;
+  const t = target();
+  $("#conn").textContent = st.connected ? `verbunden mit ${t ? t.name : "?"}` : (t ? `${t.name} nicht verbunden` : "kein Zielgerät gewählt");
+  renderDevices();
+  const running = st.phase === "typing" || st.phase === "paused";
+  $("#send").disabled = running || !st.connected;
+  $("#cancel").hidden = !running;
+  $("#resume").hidden = st.phase !== "paused";
+  $("#resume").disabled = !st.connected;
+  $("#target").disabled = false;
+  document.querySelectorAll("#keys button").forEach(b => b.disabled = running || !st.connected);
+  const skip = st.skipped ? `, ${st.skipped} übersprungen` : "";
+  $("#progress").textContent = {
+    idle: "",
+    typing: `Tippe … ${st.done} / ${st.total} Zeichen${skip}`,
+    paused: `Verbindung verloren – pausiert bei ${st.done} / ${st.total}. Fokus am Zielgerät prüfen, dann „Fortsetzen“.`,
+    done: `Fertig: ${st.total} Zeichen${skip}.`,
+    cancelled: `Abgebrochen bei ${st.done} / ${st.total}.`,
+  }[st.phase];
+  $("#pairing").textContent = st.pairing ? `Kopplung offen: noch ${st.pairing} s – jetzt am Zielgerät „${st.name}“ koppeln.` : "";
+}
+
+async function refresh() {
+  try { st = await (await fetch("/status")).json(); render(); }
+  catch (e) { $("#conn").textContent = "keine Verbindung zum Gerät"; }
+}
+
+function scheduleCheck(delay = 600) {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(async () => {
+    const text = $("#text").value;
+    if (!text) { $("#check").textContent = ""; return; }
+    try {
+      const r = await (await post("/check", text)).json();
+      const parts = [];
+      if (r.skip) parts.push(`${[...r.skip].length} Zeichenart(en) nicht tippbar: ${r.skip}`);
+      if (r.translit) parts.push(`${r.translit} werden ersetzt (z. B. „ → ")`);
+      if (r.unicode) parts.push(`${r.unicode} über Unicode-Eingabe`);
+      $("#check").textContent = parts.join(" · ");
+    } catch (e) { $("#check").textContent = ""; }
+  }, delay);
+}
+
+$("#text").addEventListener("input", () => scheduleCheck());
+$("#send").onclick = () => act("/type" + q({ enter: $("#enter").checked ? 1 : 0 }), $("#text").value);
+$("#cancel").onclick = () => act("/cancel");
+$("#resume").onclick = () => act("/resume");
+$("#target").onchange = e => act("/target" + q({ id: e.target.value }));
+$("#tempo").onchange = e => { const t = target(); if (t) act("/device" + q({ id: t.id, name: t.name, os: t.os, tempo: e.target.value })); };
+$("#pair").onclick = () => act("/pair");
+$("#delall").onclick = () => confirmDelete({ id: "*", name: "Alle Kopplungen" }) && act("/devices/delete");
+$("#keys").onclick = e => { const k = e.target.dataset.k; if (k) act("/key" + q({ k })); };
+$("#savepw").onclick = () => act("/wifi", $("#pw").value);
+
+refresh();
+setInterval(() => refresh(), 1000);
+</script>
+</body>
+</html>

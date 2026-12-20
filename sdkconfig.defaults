@@ -1,5 +1,5 @@
-# Rust std needs a larger main task stack than the ESP-IDF default
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=16000
+# Main task only runs init and the settings event loop
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # Bluetooth: BLE only, NimBLE host (required by esp32-nimble)
@@ -16,3 +16,9 @@ CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=7000
 # Wi-Fi and BLE share the radio
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# Free heap for long texts: a few AP clients with little traffic need few Wi-Fi buffers
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n

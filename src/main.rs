@@ -1,5 +1,6 @@
 mod ble_kbd;
 mod settings;
+mod typer;
 mod web;
 mod wifi;
 
@@ -17,9 +18,16 @@ use esp_idf_svc::{
 
 use ble_kbd::{BleEvent, Keyboard};
 use settings::Settings;
+use typer::Typer;
 
 /// How long BOOT must be held at power-up to restore the baked-in Wi-Fi password.
 const RESET_HOLD: Duration = Duration::from_secs(5);
+
+fn log_heap() {
+    use esp_idf_svc::sys::{esp_get_free_heap_size, heap_caps_get_largest_free_block, MALLOC_CAP_8BIT};
+    let (free, largest) = unsafe { (esp_get_free_heap_size(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) };
+    log::info!("heap: {} KB free, largest block {} KB", free / 1024, largest / 1024);
+}
 
 fn main() -> anyhow::Result<()> {
     // Required for ESP-IDF runtime patches to be linked in.
@@ -53,9 +61,11 @@ fn main() -> anyhow::Result<()> {
 
     let (tx, rx) = mpsc::channel();
     let keyboard = Arc::new(Keyboard::new(wifi::SSID, settings.target(), tx)?);
+    let typer = Typer::new(keyboard.clone())?;
     let settings = Arc::new(Mutex::new(settings));
-    let _http = web::start(keyboard.clone(), settings.clone())?;
+    let _http = web::start(keyboard.clone(), typer, settings.clone())?;
     log::info!("ready: http://{} / http://{}.local", wifi::AP_IP, wifi::HOSTNAME);
+    log_heap();
 
     // Persist what the BLE callbacks report (NVS access stays on this thread).
     for event in rx {

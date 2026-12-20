@@ -27,12 +27,6 @@ const REPORT_ID: u8 = 0x01;
 const UNACCEPTED_TIMEOUT: Duration = Duration::from_secs(20);
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 
-pub const MOD_CTRL: u8 = 0x01;
-pub const MOD_SHIFT: u8 = 0x02;
-pub const MOD_ALT: u8 = 0x04;
-pub const MOD_GUI: u8 = 0x08;
-pub const MOD_ALTGR: u8 = 0x40; // right Alt
-
 const REPORT_MAP: &[u8] = hid!(
     (USAGE_PAGE, 0x01),       // Generic Desktop
     (USAGE, 0x06),            // Keyboard
@@ -147,9 +141,6 @@ impl Keyboard {
             let id = id_of(&desc.id_address());
             let mut s = st.lock().unwrap();
             if s.known.contains(&id) {
-                if s.target.is_none() {
-                    s.target = Some(id);
-                }
                 if s.target == Some(id) {
                     log::info!("BLE: target {} accepted", desc.id_address());
                     s.active = Some(handle);
@@ -269,15 +260,7 @@ impl Keyboard {
         let _ = BLEDevice::take().delete_all_bonds();
     }
 
-    /// Presses and releases one key with the given modifiers; `hold` is the time per report.
-    pub fn tap(&self, modifiers: u8, key: u8, hold: Duration) {
-        self.report(modifiers, key);
-        thread::sleep(hold);
-        self.report(0, 0);
-        thread::sleep(hold);
-    }
-
-    /// Sends one raw report (modifiers + up to one key); used for held modifiers (Alt+Numpad).
+    /// Sends one HID report: modifier bits + one key usage (0 = none).
     pub fn report(&self, modifiers: u8, key: u8) {
         let report = [modifiers, 0, key, 0, 0, 0, 0, 0];
         self.input.lock().set_value(&report).notify();

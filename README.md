@@ -10,8 +10,32 @@ Status: hello world runs on the board; feature implementation follows `plan.md`.
 
 Classic ESP32 (rev v1.0, 4 MB flash) with a CP2104 USB-UART bridge, port `/dev/cu.usbserial-01D7DAA7`.
 
-## Build & flash
+## Build & flash (step by step)
 
+1. Plug the ESP32 in with a USB **data** cable.
+2. Run:
+   ```bash
+   ./flash.sh             # or: ./flash.sh --monitor   (serial log afterwards, quit with Ctrl+C)
+   ```
+3. The script asks for:
+   - the **serial port** (picked automatically if there is only one),
+   - the **Wi-Fi password**: keep the current one, generate a random one, or type your own
+     (stored in the gitignored `wifi_pass.txt`),
+   - the **device name** (Wi-Fi SSID and Bluetooth name, default `BLE-Typer`),
+   - whether to **reset to factory state** (erases password changes, pairings and device settings).
+4. At the end it prints SSID, password and the address of the web UI (`http://typer.local`).
+
+A password changed in the web UI and all pairings survive normal flashing. To make a new baked-in
+password effective, choose the factory reset in the script or hold BOOT for 5 s while powering on.
+
+One-time tool setup (the script tells you if something is missing):
+```bash
+cargo install espup ldproxy
+cargo install espflash --version 4.5.0 --locked
+espup install --targets esp32
+```
+
+Manual build without the script:
 ```bash
 . ~/export-esp.sh          # once per terminal (espup environment)
 cargo build --release
