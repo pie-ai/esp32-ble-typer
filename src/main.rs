@@ -1,8 +1,13 @@
+mod ble_kbd;
 mod settings;
 mod web;
 mod wifi;
 
-use std::{thread, time::{Duration, Instant}};
+use std::{
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
 
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
@@ -10,6 +15,7 @@ use esp_idf_svc::{
     nvs::EspDefaultNvsPartition,
 };
 
+use ble_kbd::{BleEvent, Keyboard};
 use settings::Settings;
 
 /// How long BOOT must be held at power-up to restore the baked-in Wi-Fi password.
@@ -44,10 +50,37 @@ fn main() -> anyhow::Result<()> {
     let _wifi = wifi::start_ap(peripherals.modem, sysloop, nvs, &settings.wifi_pass())?;
     let _mdns = wifi::start_mdns()?;
     wifi::spawn_dns()?;
-    let _http = web::start()?;
+
+    let (tx, rx) = mpsc::channel();
+    let keyboard = Arc::new(Keyboard::new(wifi::SSID, settings.target(), tx)?);
+    let settings = Arc::new(Mutex::new(settings));
+    let _http = web::start(keyboard.clone(), settings.clone())?;
     log::info!("ready: http://{} / http://{}.local", wifi::AP_IP, wifi::HOSTNAME);
 
-    loop {
-        thread::sleep(Duration::from_secs(60));
+    // Persist what the BLE callbacks report (NVS access stays on this thread).
+    for event in rx {
+        let s = settings.lock().unwrap();
+        let result = match event {
+            BleEvent::Paired(id) => {
+                let n = keyboard.known().len();
+                let mut meta = s.device(&id);
+                if meta.name.is_empty() {
+                    meta.name = format!("Gerät {n}");
+                }
+                s.set_device(&id, &meta).and_then(|_| s.set_target(Some(&id)))
+            }
+            BleEvent::Name(id, name) => {
+                let mut meta = s.device(&id);
+                // Only replace the generated fallback name, never a user-given one.
+                if meta.name.is_empty() || meta.name.starts_with("Gerät ") {
+                    meta.name = name;
+                }
+                s.set_device(&id, &meta)
+            }
+        };
+        if let Err(e) = result {
+            log::error!("saving settings failed: {e}");
+        }
     }
+    Ok(())
 }
