@@ -20,6 +20,7 @@ log = "0.4"
 anyhow = "1"
 esp-idf-svc = "0.54"
 esp32-nimble = "0.14"
+typer-layout = { path = "layout" }
 
 [build-dependencies]
 embuild = "0.33"

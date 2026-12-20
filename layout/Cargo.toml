@@ -1,0 +1,7 @@
+[package]
+name = "typer-layout"
+version = "0.1.0"
+edition = "2021"
+description = "German (QWERTZ) character to HID keystroke mapping per target OS, host-testable"
+
+[dependencies]

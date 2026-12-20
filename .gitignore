@@ -2,3 +2,5 @@
 /.embuild
 /sdkconfig
 /wifi_pass.txt
+/layout/target
+/layout/Cargo.lock
