@@ -117,6 +117,12 @@ impl Keyboard {
         server.on_connect(move |_server, desc| {
             log::info!("BLE: connect {} (handle {})", desc.address(), desc.conn_handle());
             st.lock().unwrap().conns.insert(desc.conn_handle(), Instant::now());
+            // Ask the host to pair/encrypt right away; BlueZ (Linux, Sailfish OS) does not start
+            // pairing by itself and would otherwise be dropped as unaccepted.
+            let rc = unsafe { sys::ble_gap_security_initiate(desc.conn_handle()) };
+            if rc != 0 {
+                log::warn!("BLE: security request failed (rc {rc})");
+            }
             // Keep advertising so the target can still connect while another device holds a slot.
             let _ = BLEDevice::take().get_advertising().lock().start();
         });
@@ -188,9 +194,11 @@ impl Keyboard {
             thread::sleep(Duration::from_secs(2));
             let stale: Vec<u16> = {
                 let s = st.lock().unwrap();
+                // While the pairing window is open, give the user time to confirm on the host.
+                let pairing = s.pair_until.is_some_and(|t| Instant::now() < t);
                 s.conns
                     .iter()
-                    .filter(|(h, t)| s.active != Some(**h) && t.elapsed() > UNACCEPTED_TIMEOUT)
+                    .filter(|(h, t)| !pairing && s.active != Some(**h) && t.elapsed() > UNACCEPTED_TIMEOUT)
                     .map(|(h, _)| *h)
                     .collect()
             };
