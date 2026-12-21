@@ -1,0 +1,3 @@
+# Classic ESP32: 4 MB flash, dual-mode controller restricted to BLE
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y

@@ -1,15 +1,25 @@
 [build]
+# Default board: classic ESP32 (BLE only). For the ESP32-S3 (BLE + USB) use `cargo s3` / `cargo s3-run`.
 target = "xtensa-esp32-espidf"
+
+[alias]
+s3 = "build --release --target xtensa-esp32s3-espidf"
+s3-run = "run --release --target xtensa-esp32s3-espidf"
 
 [target.xtensa-esp32-espidf]
 linker = "ldproxy"
 runner = "espflash flash --monitor --port /dev/cu.usbserial-01D7DAA7"
 rustflags = ["--cfg", "espidf_time64"]
 
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor" # asks for the port (use the board's COM/UART socket)
+rustflags = ["--cfg", "espidf_time64"]
+
 [unstable]
 build-std = ["std", "panic_abort"]
 
 [env]
-MCU = "esp32"
+# MCU is derived from the target triple (esp32 / esp32s3).
 # Pinned ESP-IDF release (default of esp-idf-sys 0.39)
 ESP_IDF_VERSION = "v5.5.5"

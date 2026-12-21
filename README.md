@@ -38,7 +38,11 @@ Manual build without the script:
 . ~/export-esp.sh          # once per terminal (espup environment)
 cargo build --release
 cargo run --release        # flash + serial monitor (runner in .cargo/config.toml)
+cargo s3                   # build for the ESP32-S3 instead (cargo s3-run: flash + monitor)
 ```
+
+Board-specific ESP-IDF settings live in `sdkconfig.defaults.esp32` / `sdkconfig.defaults.esp32s3`
+(loaded by ESP-IDF on top of the shared `sdkconfig.defaults`). Rust code can use `#[cfg(esp32s3)]`.
 
 The first build downloads ESP-IDF v5.5.5 and its tools into `.embuild/`.
 `libc` is pinned to 0.2.191 in `Cargo.lock`: 0.2.192 removed `flock` for espidf, which breaks
