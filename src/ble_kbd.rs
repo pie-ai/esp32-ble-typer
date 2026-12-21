@@ -22,7 +22,8 @@ use esp_idf_svc::sys;
 
 use crate::settings::DeviceId;
 
-const REPORT_ID: u8 = 0x01;
+/// Must not be named `REPORT_ID`: that would shadow the HID item tag from `esp32_nimble::hid`.
+const KEYBOARD_ID: u8 = 0x01;
 /// Connections that are not the accepted target are dropped after this time.
 const UNACCEPTED_TIMEOUT: Duration = Duration::from_secs(20);
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(60);
@@ -31,7 +32,7 @@ const REPORT_MAP: &[u8] = hid!(
     (USAGE_PAGE, 0x01),       // Generic Desktop
     (USAGE, 0x06),            // Keyboard
     (COLLECTION, 0x01),       // Application
-    (REPORT_ID, REPORT_ID),
+    (REPORT_ID, KEYBOARD_ID),
     (USAGE_PAGE, 0x07),       //   Keyboard/Keypad: 8 modifier bits
     (USAGE_MINIMUM, 0xE0),
     (USAGE_MAXIMUM, 0xE7),
@@ -164,8 +165,8 @@ impl Keyboard {
         });
 
         let mut hid = BLEHIDDevice::new(server);
-        let input = hid.input_report(REPORT_ID);
-        let _leds = hid.output_report(REPORT_ID);
+        let input = hid.input_report(KEYBOARD_ID);
+        let _leds = hid.output_report(KEYBOARD_ID);
         hid.manufacturer("d14n");
         hid.pnp(0x02, 0xe502, 0xa111, 0x0210);
         hid.hid_info(0x00, 0x01);
