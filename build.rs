@@ -16,6 +16,25 @@ fn main() {
     }
     println!("cargo:rustc-env=WIFI_PASS={pass}");
 
+    // Optional home Wi-Fi to join: env vars HOME_SSID/HOME_PASS, otherwise the gitignored file
+    // home_wifi.txt (line 1 SSID, line 2 password). Empty SSID = access point only.
+    println!("cargo:rerun-if-env-changed=HOME_SSID");
+    println!("cargo:rerun-if-env-changed=HOME_PASS");
+    println!("cargo:rerun-if-changed=home_wifi.txt");
+    let (ssid, home_pass) = match env::var("HOME_SSID") {
+        Ok(ssid) => (ssid, env::var("HOME_PASS").unwrap_or_default()),
+        Err(_) => {
+            let file = fs::read_to_string("home_wifi.txt").unwrap_or_default();
+            let mut lines = file.lines();
+            (lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string())
+        }
+    };
+    if ssid.len() > 32 || !(home_pass.is_empty() || (8..=63).contains(&home_pass.len())) {
+        panic!("home Wi-Fi: SSID max 32 bytes, password empty or 8..=63 characters");
+    }
+    println!("cargo:rustc-env=HOME_SSID={ssid}");
+    println!("cargo:rustc-env=HOME_PASS={home_pass}");
+
     // Device name used for SSID and BLE name; the mDNS host name is fixed to `typer`.
     println!("cargo:rerun-if-env-changed=TYPER_NAME");
     let name = env::var("TYPER_NAME").unwrap_or_else(|_| "BLE-Typer".into());

@@ -1,4 +1,7 @@
 //! HTTP server: web UI, JSON API, embedded d14n assets and captive-portal probe answers.
+//!
+//! Access: everything except the page shell, its assets and the captive-portal probes requires a
+//! session cookie, obtained by logging in with the device password. Sessions live in RAM only.
 
 use std::{
     sync::{Arc, Mutex},
@@ -19,12 +22,17 @@ use crate::{
     ble_kbd::Keyboard,
     settings::{id_from_hex, id_to_hex, DeviceId, DeviceMeta, Settings},
     typer::{StartError, Typer, MAX_TEXT},
+    wifi::Net,
 };
 
 const INDEX: &[u8] = include_bytes!("../assets/index.html");
 const CSS: &[u8] = include_bytes!("../assets/d14n.min.css");
 const LOGO: &[u8] = include_bytes!("../assets/d14n-logo.svg");
 const NAME: &str = env!("TYPER_NAME");
+/// Open sessions kept at most; the oldest is dropped beyond that.
+const MAX_SESSIONS: usize = 8;
+/// Session cookie lifetime (sessions also end with every restart).
+const SESSION_MAX_AGE: u32 = 30 * 24 * 3600;
 
 /// Paths the OSes probe to detect a captive portal, with the "internet ok" answer each expects.
 const PROBES: &[(&str, u16, &str, &str)] = &[
@@ -45,9 +53,26 @@ struct App {
     kb: Arc<Keyboard>,
     typer: Arc<Typer>,
     settings: Arc<Mutex<Settings>>,
+    net: Net,
+    password: String,
+    sessions: Mutex<Vec<String>>,
 }
 
 impl App {
+    fn authed(&self, req: &Req) -> bool {
+        session_id(req).is_some_and(|sid| self.sessions.lock().unwrap().iter().any(|s| *s == sid))
+    }
+
+    fn new_session(&self) -> String {
+        let sid: String = (0..4).map(|_| format!("{:08x}", unsafe { esp_idf_svc::sys::esp_random() })).collect();
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.len() >= MAX_SESSIONS {
+            sessions.remove(0);
+        }
+        sessions.push(sid.clone());
+        sid
+    }
+
     /// OS and tempo of the active target (defaults when none).
     fn target_meta(&self) -> DeviceMeta {
         match self.kb.target() {
@@ -69,6 +94,24 @@ fn ok(req: Req) -> HandlerResult {
 
 fn fail(req: Req, status: u16, text: &str) -> HandlerResult {
     reply(req, status, "text/plain; charset=utf-8", text.as_bytes())
+}
+
+fn denied(req: Req) -> HandlerResult {
+    fail(req, 401, "Bitte anmelden.")
+}
+
+/// Value of the `sid` cookie.
+fn session_id(req: &Req) -> Option<String> {
+    req.header("Cookie")?
+        .split(';')
+        .find_map(|c| c.trim().strip_prefix("sid=").map(str::to_string))
+}
+
+fn restart_soon() {
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(1));
+        unsafe { esp_idf_svc::sys::esp_restart() };
+    });
 }
 
 fn start_error(req: Req, e: StartError) -> HandlerResult {
@@ -165,9 +208,15 @@ fn status_json(app: &App) -> String {
             )
         })
         .collect();
+    let home = settings.sta().map(|(ssid, _)| ssid).unwrap_or_default();
+    let net = match &app.net {
+        Net::Sta { ssid, ip } => format!(r#"{{"mode":"sta","ssid":{},"ip":"{ip}"}}"#, json_str(ssid)),
+        Net::Ap { home } => format!(r#"{{"mode":"ap","ssid":{}}}"#, json_str(home.as_deref().unwrap_or(""))),
+    };
     format!(
-        r#"{{"name":{},"connected":{},"pairing":{},"target":{},"phase":"{}","done":{},"total":{},"skipped":{},"devices":[{}]}}"#,
+        r#"{{"name":{},"net":{net},"home":{},"connected":{},"pairing":{},"target":{},"phase":"{}","done":{},"total":{},"skipped":{},"devices":[{}]}}"#,
         json_str(NAME),
+        json_str(&home),
         app.kb.ready(),
         app.kb.pairing_left().map(|d| d.as_secs() + 1).unwrap_or(0),
         target.map(|id| format!("\"{}\"", id_to_hex(&id))).unwrap_or_else(|| "null".into()),
@@ -197,13 +246,19 @@ fn device_param(req: &Req) -> Option<DeviceId> {
     param(req.uri(), "id").as_deref().and_then(id_from_hex)
 }
 
-pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>>) -> anyhow::Result<EspHttpServer<'static>> {
+pub fn start(
+    kb: Arc<Keyboard>,
+    typer: Arc<Typer>,
+    settings: Arc<Mutex<Settings>>,
+    net: Net,
+    password: String,
+) -> anyhow::Result<EspHttpServer<'static>> {
     let mut server = EspHttpServer::new(&Configuration {
         stack_size: 12288,
         max_uri_handlers: 32,
         ..Default::default()
     })?;
-    let app = Arc::new(App { kb, typer, settings });
+    let app = Arc::new(App { kb, typer, settings, net, password, sessions: Mutex::new(Vec::new()) });
 
     server.fn_handler("/", Method::Get, |req| reply(req, 200, "text/html; charset=utf-8", INDEX))?;
     server.fn_handler("/d14n.min.css", Method::Get, |req| {
@@ -217,11 +272,17 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/status", Method::Get, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         reply(req, 200, "application/json", status_json(&a).as_bytes())
     })?;
 
     let a = app.clone();
     server.fn_handler("/check", Method::Post, move |mut req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let Some(text) = body(&mut req, MAX_TEXT)? else { return start_error(req, StartError::TooLong) };
         let os = Os::from_index(a.target_meta().os);
         reply(req, 200, "application/json", check_json(&text, os).as_bytes())
@@ -229,6 +290,9 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/type", Method::Post, move |mut req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let enter = param(req.uri(), "enter").as_deref() == Some("1");
         let Some(text) = body(&mut req, MAX_TEXT)? else { return start_error(req, StartError::TooLong) };
         let meta = a.target_meta();
@@ -240,18 +304,29 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/cancel", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         a.typer.cancel();
         ok(req)
     })?;
 
     let a = app.clone();
-    server.fn_handler("/resume", Method::Post, move |req| match a.typer.resume() {
-        Ok(()) => ok(req),
-        Err(e) => start_error(req, e),
+    server.fn_handler("/resume", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
+        match a.typer.resume() {
+            Ok(()) => ok(req),
+            Err(e) => start_error(req, e),
+        }
     })?;
 
     let a = app.clone();
     server.fn_handler("/key", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let Some(key) = param(req.uri(), "k").as_deref().and_then(Special::from_name) else {
             return fail(req, 400, "Unbekannte Taste.");
         };
@@ -264,12 +339,18 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/pair", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         a.kb.open_pairing();
         ok(req)
     })?;
 
     let a = app.clone();
     server.fn_handler("/target", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let id = device_param(&req);
         if id.is_some_and(|id| !a.kb.known().contains(&id)) {
             return fail(req, 404, "Unbekanntes Gerät.");
@@ -282,6 +363,9 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/device", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let Some(id) = device_param(&req).filter(|id| a.kb.known().contains(id)) else {
             return fail(req, 404, "Unbekanntes Gerät.");
         };
@@ -304,6 +388,9 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/device/delete", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let Some(id) = device_param(&req) else { return fail(req, 404, "Unbekanntes Gerät.") };
         if a.kb.target() == Some(id) {
             a.typer.cancel();
@@ -316,6 +403,9 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/devices/delete", Method::Post, move |req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         a.typer.cancel();
         let known = a.kb.known();
         a.kb.remove_all();
@@ -330,17 +420,56 @@ pub fn start(kb: Arc<Keyboard>, typer: Arc<Typer>, settings: Arc<Mutex<Settings>
 
     let a = app.clone();
     server.fn_handler("/wifi", Method::Post, move |mut req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
         let pass = body(&mut req, 128)?.unwrap_or_default();
         if !(8..=63).contains(&pass.len()) || !pass.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
             return fail(req, 400, "Passwort: 8–63 ASCII-Zeichen.");
         }
         a.settings.lock().unwrap().set_wifi_pass(&pass)?;
-        log::warn!("Wi-Fi password changed, restarting");
-        thread::spawn(|| {
-            thread::sleep(Duration::from_secs(1));
-            unsafe { esp_idf_svc::sys::esp_restart() };
-        });
+        log::warn!("device password changed, restarting");
+        restart_soon();
         reply(req, 200, "text/plain; charset=utf-8", "Gespeichert – Neustart …".as_bytes())
+    })?;
+
+    // Body: SSID, newline, password. Empty SSID = access point only.
+    let a = app.clone();
+    server.fn_handler("/sta", Method::Post, move |mut req| {
+        if !a.authed(&req) {
+            return denied(req);
+        }
+        let raw = body(&mut req, 256)?.unwrap_or_default();
+        let (ssid, pass) = raw.split_once('\n').unwrap_or((&raw, ""));
+        if ssid.len() > 32 || !(pass.is_empty() || (8..=63).contains(&pass.len())) {
+            return fail(req, 400, "WLAN-Name max. 32 Zeichen, Passwort leer oder 8–63 Zeichen.");
+        }
+        a.settings.lock().unwrap().set_sta(ssid, pass)?;
+        log::warn!("home Wi-Fi changed to '{ssid}', restarting");
+        restart_soon();
+        reply(req, 200, "text/plain; charset=utf-8", "Gespeichert – Neustart …".as_bytes())
+    })?;
+
+    let a = app.clone();
+    server.fn_handler("/login", Method::Post, move |mut req| {
+        let pass = body(&mut req, 128)?.unwrap_or_default();
+        if pass != a.password {
+            thread::sleep(Duration::from_secs(1)); // slows down guessing
+            return fail(req, 403, "Falsches Passwort.");
+        }
+        let cookie = format!("sid={}; Path=/; Max-Age={SESSION_MAX_AGE}; HttpOnly; SameSite=Strict", a.new_session());
+        req.into_response(200, None, &[("Content-Type", "text/plain"), ("Set-Cookie", &cookie)])?.write_all(b"ok")?;
+        Ok(())
+    })?;
+
+    let a = app.clone();
+    server.fn_handler("/logout", Method::Post, move |req| -> HandlerResult {
+        if let Some(sid) = session_id(&req) {
+            a.sessions.lock().unwrap().retain(|s| *s != sid);
+        }
+        req.into_response(200, None, &[("Content-Type", "text/plain"), ("Set-Cookie", "sid=; Path=/; Max-Age=0")])?
+            .write_all(b"ok")?;
+        Ok(())
     })?;
 
     for &(path, status, ctype, body) in PROBES {

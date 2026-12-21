@@ -4,7 +4,7 @@
 #   ./flash.sh            asks for port, Wi-Fi password and options
 #   ./flash.sh --monitor  additionally opens the serial monitor after flashing (Ctrl+C to quit)
 #
-# Steps: check tools -> choose serial port -> choose Wi-Fi password -> build -> flash.
+# Steps: check tools -> serial port -> device password -> home Wi-Fi -> options -> build + flash.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,7 +15,7 @@ say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31mFehler:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --- 1. Tools ---------------------------------------------------------------
-say "1/5  Werkzeuge prüfen"
+say "1/6  Werkzeuge prüfen"
 [[ -f "$HOME/export-esp.sh" ]] || fail "ESP-Toolchain fehlt. Einmalig installieren:
     cargo install espup ldproxy && cargo install espflash --version 4.5.0 --locked && espup install --targets esp32"
 command -v espflash >/dev/null || fail "espflash fehlt:  cargo install espflash --version 4.5.0 --locked"
@@ -25,7 +25,7 @@ source "$HOME/export-esp.sh"
 echo "ok"
 
 # --- 2. Serial port ---------------------------------------------------------
-say "2/5  Seriellen Port wählen"
+say "2/6  Seriellen Port wählen"
 ports=()
 for p in /dev/cu.usbserial* /dev/cu.usbmodem* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial* /dev/ttyUSB* /dev/ttyACM*; do
   [[ -e "$p" ]] && ports+=("$p")
@@ -41,7 +41,7 @@ else
 fi
 
 # --- 3. Wi-Fi password ------------------------------------------------------
-say "3/5  WLAN-Passwort (wird in die Firmware eingebacken)"
+say "3/6  Gerätepasswort (eigener Hotspot + Anmeldung in der WebUI, wird eingebacken)"
 current=""
 [[ -f wifi_pass.txt ]] && current="$(tr -d '[:space:]' < wifi_pass.txt)"
 options=()
@@ -64,20 +64,50 @@ printf '%s\n' "$pass" > wifi_pass.txt
 chmod 600 wifi_pass.txt
 echo "Passwort: $pass   (gespeichert in wifi_pass.txt)"
 
+# --- 4. Home Wi-Fi ----------------------------------------------------------
+say "4/6  Heim-WLAN (optional; sonst nur eigener Hotspot)"
+home_ssid=""; home_pass=""
+if [[ -f home_wifi.txt ]]; then
+  home_ssid="$(sed -n 1p home_wifi.txt)"; home_pass="$(sed -n 2p home_wifi.txt)"
+fi
+options=()
+[[ -n "$home_ssid" ]] && options+=("Bisheriges behalten ($home_ssid)")
+options+=("Heim-WLAN eingeben" "Kein Heim-WLAN (nur eigener Hotspot)")
+PS3="Nummer eingeben: "
+select choice in "${options[@]}"; do [[ -n "${choice:-}" ]] && break; done
+case "$choice" in
+  Bisheriges*) ;;
+  Kein*) home_ssid=""; home_pass="" ;;
+  *)
+    while true; do
+      read -r -p "WLAN-Name (SSID): " home_ssid
+      [[ -n "$home_ssid" && ${#home_ssid} -le 32 ]] && break
+      echo "Bitte 1–32 Zeichen."
+    done
+    while true; do
+      read -r -s -p "WLAN-Passwort (leer bei offenem WLAN): " home_pass; echo
+      [[ -z "$home_pass" || ( ${#home_pass} -ge 8 && ${#home_pass} -le 63 ) ]] && break
+      echo "Bitte 8–63 Zeichen oder leer."
+    done ;;
+esac
+printf '%s\n%s\n' "$home_ssid" "$home_pass" > home_wifi.txt
+chmod 600 home_wifi.txt
+[[ -n "$home_ssid" ]] && echo "Heim-WLAN: $home_ssid   (gespeichert in home_wifi.txt)" || echo "Kein Heim-WLAN."
+
 # --- 4. Options -------------------------------------------------------------
-say "4/5  Optionen"
+say "5/6  Optionen"
 read -r -p "Gerätename (WLAN/Bluetooth) [BLE-Typer]: " name
 export TYPER_NAME="${name:-BLE-Typer}"
 echo
-echo "Hinweis: Ein in der WebUI geändertes WLAN-Passwort und alle Bluetooth-Kopplungen bleiben"
-echo "beim Flashen erhalten. Das neue eingebackene Passwort gilt erst, wenn du"
+echo "Hinweis: In der WebUI geändertes Passwort/Heim-WLAN und alle Bluetooth-Kopplungen bleiben"
+echo "beim Flashen erhalten. Die neuen eingebackenen Werte gelten erst, wenn du"
 echo "  - jetzt alles löschst (Werkseinstellungen) oder"
 echo "  - nach dem Flashen beim Einschalten die BOOT-Taste 5 s hältst."
 read -r -p "Werkseinstellungen herstellen (Passwort, Kopplungen, Geräte löschen)? [j/N]: " erase
 
 # --- 5. Build + flash -------------------------------------------------------
-say "5/5  Bauen und flashen"
-unset WIFI_PASS # build.rs reads wifi_pass.txt
+say "6/6  Bauen und flashen"
+unset WIFI_PASS HOME_SSID HOME_PASS # build.rs reads wifi_pass.txt and home_wifi.txt
 cargo build --release
 if [[ "$erase" =~ ^[jJyY]$ ]]; then
   echo "Lösche den kompletten Flash …"
@@ -86,9 +116,14 @@ fi
 espflash flash --port "$port" target/xtensa-esp32-espidf/release/esp32-ble-typer
 
 say "Fertig."
-echo "WLAN:     $TYPER_NAME"
-echo "Passwort: $pass"
-echo "WebUI:    http://typer.local  (oder http://192.168.71.1)"
+if [[ -n "$home_ssid" ]]; then
+  echo "WebUI:    http://typer.local  (im Heim-WLAN „$home_ssid“)"
+  echo "          Ist es nicht erreichbar, öffnet das Gerät seinen Hotspot „$TYPER_NAME“ → http://192.168.71.1"
+else
+  echo "WLAN:     $TYPER_NAME"
+  echo "WebUI:    http://typer.local  (oder http://192.168.71.1)"
+fi
+echo "Passwort: $pass   (Hotspot + Anmeldung)"
 if [[ $monitor -eq 1 ]]; then
   say "Serieller Monitor (Beenden mit Ctrl+C)"
   exec espflash monitor --port "$port"

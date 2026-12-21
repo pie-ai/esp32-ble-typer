@@ -20,7 +20,7 @@ use ble_kbd::{BleEvent, Keyboard};
 use settings::Settings;
 use typer::Typer;
 
-/// How long BOOT must be held at power-up to restore the baked-in Wi-Fi password.
+/// How long BOOT must be held at power-up to restore the baked-in password and home Wi-Fi.
 const RESET_HOLD: Duration = Duration::from_secs(5);
 
 fn log_heap() {
@@ -43,28 +43,32 @@ fn main() -> anyhow::Result<()> {
     {
         let boot = PinDriver::input(peripherals.pins.gpio0, Pull::Up)?;
         if boot.is_low() {
-            log::warn!("BOOT pressed - keep holding for {}s to reset the Wi-Fi password", RESET_HOLD.as_secs());
+            log::warn!("BOOT pressed - keep holding for {}s to reset password and home Wi-Fi", RESET_HOLD.as_secs());
             let start = Instant::now();
             while boot.is_low() && start.elapsed() < RESET_HOLD {
                 thread::sleep(Duration::from_millis(50));
             }
             if start.elapsed() >= RESET_HOLD {
-                settings.reset_wifi_pass()?;
-                log::warn!("Wi-Fi password reset to the baked-in default");
+                settings.reset_network()?;
+                log::warn!("password and home Wi-Fi reset to the baked-in defaults");
             }
         }
     }
 
-    let _wifi = wifi::start_ap(peripherals.modem, sysloop, nvs, &settings.wifi_pass())?;
+    let password = settings.wifi_pass();
+    let network = wifi::start(peripherals.modem, sysloop, nvs, &password, settings.sta())?;
     let _mdns = wifi::start_mdns()?;
-    wifi::spawn_dns()?;
 
     let (tx, rx) = mpsc::channel();
     let keyboard = Arc::new(Keyboard::new(wifi::SSID, settings.target(), tx)?);
     let typer = Typer::new(keyboard.clone())?;
     let settings = Arc::new(Mutex::new(settings));
-    let _http = web::start(keyboard.clone(), typer, settings.clone())?;
-    log::info!("ready: http://{} / http://{}.local", wifi::AP_IP, wifi::HOSTNAME);
+    let ip = match &network.net {
+        wifi::Net::Sta { ip, .. } => *ip,
+        wifi::Net::Ap { .. } => wifi::AP_IP,
+    };
+    let _http = web::start(keyboard.clone(), typer, settings.clone(), network.net.clone(), password)?;
+    log::info!("ready: http://{ip} / http://{}.local", wifi::HOSTNAME);
     log_heap();
 
     // Persist what the BLE callbacks report (NVS access stays on this thread).

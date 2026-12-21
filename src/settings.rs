@@ -5,9 +5,14 @@ use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 const NAMESPACE: &str = "typer";
 const KEY_WIFI_PASS: &str = "wifi_pass";
 const KEY_TARGET: &str = "target";
+const KEY_STA_SSID: &str = "sta_ssid";
+const KEY_STA_PASS: &str = "sta_pass";
 
 /// Password baked in at build time (see build.rs).
 pub const DEFAULT_WIFI_PASS: &str = env!("WIFI_PASS");
+/// Home Wi-Fi baked in at build time (see build.rs); empty SSID = none.
+const DEFAULT_STA_SSID: &str = env!("HOME_SSID");
+const DEFAULT_STA_PASS: &str = env!("HOME_PASS");
 
 /// BLE identity address of a bonded device (big-endian bytes).
 pub type DeviceId = [u8; 6];
@@ -57,7 +62,8 @@ impl Settings {
         self.nvs.get_str(key, &mut buf).ok().flatten().map(str::to_string)
     }
 
-    /// Wi-Fi password: the one changed via the web UI, otherwise the baked-in default.
+    /// Device password (access point + web UI login): the one changed via the web UI, otherwise the
+    /// baked-in default.
     pub fn wifi_pass(&self) -> String {
         self.get(KEY_WIFI_PASS).unwrap_or_else(|| DEFAULT_WIFI_PASS.to_string())
     }
@@ -66,9 +72,28 @@ impl Settings {
         Ok(self.nvs.set_str(KEY_WIFI_PASS, pass)?)
     }
 
-    /// Drops the stored password so the baked-in default applies again.
-    pub fn reset_wifi_pass(&self) -> anyhow::Result<()> {
+    /// Home Wi-Fi (SSID, password) to join: the one set via the web UI, otherwise the baked-in one.
+    /// None when no SSID is configured.
+    pub fn sta(&self) -> Option<(String, String)> {
+        let (ssid, pass) = match self.get(KEY_STA_SSID) {
+            Some(ssid) => (ssid, self.get(KEY_STA_PASS).unwrap_or_default()),
+            None => (DEFAULT_STA_SSID.to_string(), DEFAULT_STA_PASS.to_string()),
+        };
+        (!ssid.is_empty()).then_some((ssid, pass))
+    }
+
+    /// Stores the home Wi-Fi; an empty SSID disables it (access point only).
+    pub fn set_sta(&self, ssid: &str, pass: &str) -> anyhow::Result<()> {
+        self.nvs.set_str(KEY_STA_SSID, ssid)?;
+        self.nvs.set_str(KEY_STA_PASS, pass)?;
+        Ok(())
+    }
+
+    /// Drops the device password and home Wi-Fi set via the web UI, so the baked-in defaults apply.
+    pub fn reset_network(&self) -> anyhow::Result<()> {
         self.nvs.remove(KEY_WIFI_PASS)?;
+        self.nvs.remove(KEY_STA_SSID)?;
+        self.nvs.remove(KEY_STA_PASS)?;
         Ok(())
     }
 
