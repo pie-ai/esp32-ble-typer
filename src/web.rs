@@ -20,7 +20,8 @@ use typer_layout::{classify, Class, Os, Special};
 
 use crate::{
     ble_kbd::Keyboard,
-    settings::{id_from_hex, id_to_hex, DeviceId, DeviceMeta, Settings},
+    output::{Output, HAS_USB},
+    settings::{id_from_hex, DeviceId, DeviceMeta, Settings, Target},
     typer::{StartError, Typer, MAX_TEXT},
     wifi::Net,
 };
@@ -51,6 +52,7 @@ type HandlerResult = Result<(), anyhow::Error>;
 
 struct App {
     kb: Arc<Keyboard>,
+    out: Arc<Output>,
     typer: Arc<Typer>,
     settings: Arc<Mutex<Settings>>,
     net: Net,
@@ -75,8 +77,8 @@ impl App {
 
     /// OS and tempo of the active target (defaults when none).
     fn target_meta(&self) -> DeviceMeta {
-        match self.kb.target() {
-            Some(id) => self.settings.lock().unwrap().device(&id),
+        match self.out.target() {
+            Some(t) => self.settings.lock().unwrap().device(t),
             None => DeviceMeta::default(),
         }
     }
@@ -191,17 +193,19 @@ fn json_str(s: &str) -> String {
 
 fn status_json(app: &App) -> String {
     let p = app.typer.progress();
-    let target = app.kb.target();
+    let target = app.out.target();
     let settings = app.settings.lock().unwrap();
-    let devices: Vec<String> = app
-        .kb
-        .known()
-        .iter()
-        .map(|id| {
-            let m = settings.device(id);
+    // The USB target comes first and is fixed (cannot be paired or deleted).
+    let usb = HAS_USB.then_some(Target::Usb);
+    let devices: Vec<String> = usb
+        .into_iter()
+        .chain(app.kb.known().into_iter().map(Target::Ble))
+        .map(|t| {
+            let m = settings.device(t);
             format!(
-                r#"{{"id":"{}","name":{},"os":{},"tempo":{}}}"#,
-                id_to_hex(id),
+                r#"{{"id":"{}","usb":{},"name":{},"os":{},"tempo":{}}}"#,
+                t.to_id(),
+                t == Target::Usb,
                 json_str(&m.name),
                 m.os,
                 m.tempo
@@ -217,9 +221,9 @@ fn status_json(app: &App) -> String {
         r#"{{"name":{},"net":{net},"home":{},"connected":{},"pairing":{},"target":{},"phase":"{}","done":{},"total":{},"skipped":{},"devices":[{}]}}"#,
         json_str(NAME),
         json_str(&home),
-        app.kb.ready(),
+        app.out.ready(),
         app.kb.pairing_left().map(|d| d.as_secs() + 1).unwrap_or(0),
-        target.map(|id| format!("\"{}\"", id_to_hex(&id))).unwrap_or_else(|| "null".into()),
+        target.map(|t| format!("\"{}\"", t.to_id())).unwrap_or_else(|| "null".into()),
         p.phase.as_str(),
         p.done,
         p.total,
@@ -246,8 +250,17 @@ fn device_param(req: &Req) -> Option<DeviceId> {
     param(req.uri(), "id").as_deref().and_then(id_from_hex)
 }
 
+/// Target from the `id` parameter, if it exists (USB only on boards that have it).
+fn target_param(app: &App, req: &Req) -> Option<Target> {
+    param(req.uri(), "id").as_deref().and_then(Target::from_id).filter(|t| match t {
+        Target::Usb => HAS_USB,
+        Target::Ble(id) => app.kb.known().contains(id),
+    })
+}
+
 pub fn start(
     kb: Arc<Keyboard>,
+    out: Arc<Output>,
     typer: Arc<Typer>,
     settings: Arc<Mutex<Settings>>,
     net: Net,
@@ -258,7 +271,7 @@ pub fn start(
         max_uri_handlers: 32,
         ..Default::default()
     })?;
-    let app = Arc::new(App { kb, typer, settings, net, password, sessions: Mutex::new(Vec::new()) });
+    let app = Arc::new(App { kb, out, typer, settings, net, password, sessions: Mutex::new(Vec::new()) });
 
     server.fn_handler("/", Method::Get, |req| reply(req, 200, "text/html; charset=utf-8", INDEX))?;
     server.fn_handler("/d14n.min.css", Method::Get, |req| {
@@ -351,13 +364,13 @@ pub fn start(
         if !a.authed(&req) {
             return denied(req);
         }
-        let id = device_param(&req);
-        if id.is_some_and(|id| !a.kb.known().contains(&id)) {
+        let target = target_param(&a, &req);
+        if target.is_none() && param(req.uri(), "id").is_some_and(|id| !id.is_empty()) {
             return fail(req, 404, "Unbekanntes Gerät.");
         }
         a.typer.cancel(); // F5: switching the target aborts a running job
-        a.kb.set_target(id);
-        a.settings.lock().unwrap().set_target(id.as_ref())?;
+        a.out.set_target(target);
+        a.settings.lock().unwrap().set_target(target)?;
         ok(req)
     })?;
 
@@ -366,12 +379,12 @@ pub fn start(
         if !a.authed(&req) {
             return denied(req);
         }
-        let Some(id) = device_param(&req).filter(|id| a.kb.known().contains(id)) else {
+        let Some(target) = target_param(&a, &req) else {
             return fail(req, 404, "Unbekanntes Gerät.");
         };
         let uri = req.uri().to_string();
         let settings = a.settings.lock().unwrap();
-        let mut meta = settings.device(&id);
+        let mut meta = settings.device(target);
         if let Some(name) = param(&uri, "name").map(|n| n.trim().replace(',', " ")).filter(|n| !n.is_empty()) {
             meta.name = name;
         }
@@ -381,7 +394,7 @@ pub fn start(
         if let Some(tempo) = param(&uri, "tempo").and_then(|v| v.parse::<u8>().ok()) {
             meta.tempo = tempo.min(2);
         }
-        settings.set_device(&id, &meta)?;
+        settings.set_device(target, &meta)?;
         drop(settings);
         ok(req)
     })?;
@@ -392,7 +405,7 @@ pub fn start(
             return denied(req);
         }
         let Some(id) = device_param(&req) else { return fail(req, 404, "Unbekanntes Gerät.") };
-        if a.kb.target() == Some(id) {
+        if a.out.target() == Some(Target::Ble(id)) {
             a.typer.cancel();
             a.settings.lock().unwrap().set_target(None)?;
         }
@@ -406,11 +419,17 @@ pub fn start(
         if !a.authed(&req) {
             return denied(req);
         }
-        a.typer.cancel();
+        // A USB target stays selected; only BLE pairings are deleted.
+        let ble_target = a.out.target() != Some(Target::Usb);
+        if ble_target {
+            a.typer.cancel();
+        }
         let known = a.kb.known();
         a.kb.remove_all();
         let settings = a.settings.lock().unwrap();
-        settings.set_target(None)?;
+        if ble_target {
+            settings.set_target(None)?;
+        }
         for id in &known {
             settings.remove_device(id)?;
         }

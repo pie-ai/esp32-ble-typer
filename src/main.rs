@@ -1,4 +1,5 @@
 mod ble_kbd;
+mod output;
 mod settings;
 mod typer;
 #[cfg(esp32s3)]
@@ -19,7 +20,8 @@ use esp_idf_svc::{
 };
 
 use ble_kbd::{BleEvent, Keyboard};
-use settings::Settings;
+use output::Output;
+use settings::{Settings, Target};
 use typer::Typer;
 
 /// How long BOOT must be held at power-up to restore the baked-in password and home Wi-Fi.
@@ -62,20 +64,24 @@ fn main() -> anyhow::Result<()> {
     let _mdns = wifi::start_mdns()?;
 
     let (tx, rx) = mpsc::channel();
-    let keyboard = Arc::new(Keyboard::new(wifi::SSID, settings.target(), tx)?);
-    let typer = Typer::new(keyboard.clone())?;
+    #[cfg(esp32s3)]
+    usb_kbd::start()?;
+    let target = settings.target();
+    let ble_target = match target {
+        Some(Target::Ble(id)) => Some(id),
+        _ => None,
+    };
+    let keyboard = Arc::new(Keyboard::new(wifi::SSID, ble_target, tx)?);
+    let output = Arc::new(Output::new(keyboard.clone(), target));
+    let typer = Typer::new(output.clone())?;
     let settings = Arc::new(Mutex::new(settings));
     let ip = match &network.net {
         wifi::Net::Sta { ip, .. } => *ip,
         wifi::Net::Ap { .. } => wifi::AP_IP,
     };
-    let _http = web::start(keyboard.clone(), typer, settings.clone(), network.net.clone(), password)?;
+    let _http = web::start(keyboard.clone(), output.clone(), typer, settings.clone(), network.net.clone(), password)?;
     log::info!("ready: http://{ip} / http://{}.local", wifi::HOSTNAME);
     log_heap();
-
-    // USB keyboard on the native port (plan phase 2; not used for typing yet)
-    #[cfg(esp32s3)]
-    usb_kbd::start()?;
 
     // Persist what the BLE callbacks report (NVS access stays on this thread).
     for event in rx {
@@ -83,19 +89,20 @@ fn main() -> anyhow::Result<()> {
         let result = match event {
             BleEvent::Paired(id) => {
                 let n = keyboard.known().len();
-                let mut meta = s.device(&id);
+                let mut meta = s.device(Target::Ble(id));
                 if meta.name.is_empty() {
                     meta.name = format!("Gerät {n}");
                 }
-                s.set_device(&id, &meta).and_then(|_| s.set_target(Some(&id)))
+                output.ble_paired();
+                s.set_device(Target::Ble(id), &meta).and_then(|_| s.set_target(Some(Target::Ble(id))))
             }
             BleEvent::Name(id, name) => {
-                let mut meta = s.device(&id);
+                let mut meta = s.device(Target::Ble(id));
                 // Only replace the generated fallback name, never a user-given one.
                 if meta.name.is_empty() || meta.name.starts_with("Gerät ") {
                     meta.name = name;
                 }
-                s.set_device(&id, &meta)
+                s.set_device(Target::Ble(id), &meta)
             }
         };
         if let Err(e) = result {

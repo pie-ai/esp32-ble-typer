@@ -17,6 +17,34 @@ const DEFAULT_STA_PASS: &str = env!("HOME_PASS");
 /// BLE identity address of a bonded device (big-endian bytes).
 pub type DeviceId = [u8; 6];
 
+/// Device that receives the typed text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Ble(DeviceId),
+    /// The host on the native USB port (ESP32-S3 only).
+    Usb,
+}
+
+/// Id of the USB target in the web API and in NVS (BLE devices use 12 hex digits).
+pub const USB_ID: &str = "usb";
+
+impl Target {
+    pub fn to_id(self) -> String {
+        match self {
+            Target::Ble(id) => id_to_hex(&id),
+            Target::Usb => USB_ID.to_string(),
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        if s == USB_ID {
+            Some(Target::Usb)
+        } else {
+            id_from_hex(s).map(Target::Ble)
+        }
+    }
+}
+
 /// Per-device metadata. The list of devices itself comes from the NimBLE bond store.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceMeta {
@@ -97,13 +125,13 @@ impl Settings {
         Ok(())
     }
 
-    pub fn target(&self) -> Option<DeviceId> {
-        self.get(KEY_TARGET).as_deref().and_then(id_from_hex)
+    pub fn target(&self) -> Option<Target> {
+        self.get(KEY_TARGET).as_deref().and_then(Target::from_id)
     }
 
-    pub fn set_target(&self, id: Option<&DeviceId>) -> anyhow::Result<()> {
-        match id {
-            Some(id) => self.nvs.set_str(KEY_TARGET, &id_to_hex(id))?,
+    pub fn set_target(&self, target: Option<Target>) -> anyhow::Result<()> {
+        match target {
+            Some(t) => self.nvs.set_str(KEY_TARGET, &t.to_id())?,
             None => {
                 self.nvs.remove(KEY_TARGET)?;
             }
@@ -111,9 +139,14 @@ impl Settings {
         Ok(())
     }
 
-    /// Stored as "os,tempo,name" under key "d<hex id>" (NVS keys are limited to 15 chars).
-    pub fn device(&self, id: &DeviceId) -> DeviceMeta {
-        let Some(raw) = self.get(&format!("d{}", id_to_hex(id))) else { return DeviceMeta::default() };
+    /// Stored as "os,tempo,name" under key "d<target id>" (NVS keys are limited to 15 chars).
+    pub fn device(&self, target: Target) -> DeviceMeta {
+        let Some(raw) = self.get(&format!("d{}", target.to_id())) else {
+            return match target {
+                Target::Usb => DeviceMeta { name: "USB".into(), ..Default::default() },
+                Target::Ble(_) => DeviceMeta::default(),
+            };
+        };
         let mut parts = raw.splitn(3, ',');
         DeviceMeta {
             os: parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -122,10 +155,10 @@ impl Settings {
         }
     }
 
-    pub fn set_device(&self, id: &DeviceId, meta: &DeviceMeta) -> anyhow::Result<()> {
+    pub fn set_device(&self, target: Target, meta: &DeviceMeta) -> anyhow::Result<()> {
         let name: String = meta.name.chars().take(40).collect();
         let value = format!("{},{},{}", meta.os, meta.tempo, name);
-        Ok(self.nvs.set_str(&format!("d{}", id_to_hex(id)), &value)?)
+        Ok(self.nvs.set_str(&format!("d{}", target.to_id()), &value)?)
     }
 
     pub fn remove_device(&self, id: &DeviceId) -> anyhow::Result<()> {

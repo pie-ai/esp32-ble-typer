@@ -3,7 +3,16 @@
 //! The device is a boot-compatible keyboard without report ID, so its 8-byte input report
 //! (modifiers, reserved, 6 keys) is the same as the BLE one.
 
+use std::{
+    ffi::c_char,
+    thread,
+    time::{Duration, Instant},
+};
+
 use esp_idf_svc::sys::{self, esp};
+
+/// Longest wait for the host to fetch the previous report before a new one is sent.
+const SEND_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Boot keyboard report map: 8 modifier bits, reserved byte, 5 LED bits (+3 padding), 6 key codes.
 const REPORT_MAP: [u8; 65] = [
@@ -30,14 +39,24 @@ static CONFIG_DESC: [u8; CONFIG_LEN as usize] = [
     7, 0x05, 0x81, 0x03, 8, 0, 1,
 ];
 
-/// Starts the USB device stack (default device and string descriptors of esp_tinyusb).
+/// Starts the USB device stack (default device descriptor of esp_tinyusb with own strings; the
+/// serial number comes from the MAC address).
 pub fn start() -> anyhow::Result<()> {
+    // Language (English), manufacturer, product, serial (NULL = derived from the MAC).
+    let strings: &'static [*const c_char; 4] = Box::leak(Box::new([
+        c"\x09\x04".as_ptr(),
+        c"esp32-ble-typer".as_ptr(),
+        concat!(env!("TYPER_NAME"), "\0").as_ptr().cast(),
+        std::ptr::null(),
+    ]));
     let config = sys::tinyusb_config_t {
         port: sys::tinyusb_port_t_TINYUSB_PORT_FULL_SPEED_0,
         phy: sys::tinyusb_phy_config_t { skip_setup: false, self_powered: false, vbus_monitor_io: -1 },
         task: sys::tinyusb_task_config_t { size: 4096, priority: 5, xCoreID: 1 },
         descriptor: sys::tinyusb_desc_config_t {
             full_speed_config: CONFIG_DESC.as_ptr(),
+            string: strings.as_ptr() as *mut *const c_char,
+            string_count: strings.len() as i32,
             ..Default::default()
         },
         ..Default::default()
@@ -48,16 +67,23 @@ pub fn start() -> anyhow::Result<()> {
 }
 
 /// True while a host has configured the device and it is not suspended.
-#[allow(dead_code)] // used once the typer can target USB (plan phase 2, step 3)
 pub fn ready() -> bool {
-    unsafe { sys::tud_mounted() && !sys::tud_suspended() && sys::tud_hid_n_ready(0) }
+    unsafe { sys::tud_mounted() && !sys::tud_suspended() }
 }
 
-/// Sends one input report; false if the host is not ready.
-#[allow(dead_code)] // used once the typer can target USB (plan phase 2, step 3)
-pub fn report(modifiers: u8, key: u8) -> bool {
+/// Sends one input report once the previous one has been fetched; dropped if the host goes away
+/// or does not poll within `SEND_TIMEOUT`.
+pub fn report(modifiers: u8, key: u8) {
+    let start = Instant::now();
+    while !unsafe { sys::tud_hid_n_ready(0) } {
+        if !ready() || start.elapsed() > SEND_TIMEOUT {
+            log::warn!("USB: report dropped");
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
     let keys = [key, 0, 0, 0, 0, 0];
-    ready() && unsafe { sys::tud_hid_n_keyboard_report(0, 0, modifiers, keys.as_ptr()) }
+    unsafe { sys::tud_hid_n_keyboard_report(0, 0, modifiers, keys.as_ptr()) };
 }
 
 // TinyUSB callbacks (C symbols resolved at link time).

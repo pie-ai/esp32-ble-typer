@@ -155,7 +155,7 @@ function renderDevices() {
   sel.replaceChildren(new Option("– kein Ziel –", ""));
   const box = $("#devices");
   box.replaceChildren();
-  if (!st.devices.length) box.append(Object.assign(document.createElement("p"), { textContent: "Noch kein Gerät gekoppelt." }));
+  if (!st.devices.some(d => !d.usb)) box.append(Object.assign(document.createElement("p"), { textContent: "Noch kein Bluetooth-Gerät gekoppelt." }));
   for (const d of st.devices) {
     sel.append(new Option(d.name, d.id, false, d.id === st.target));
     const row = document.createElement("div");
@@ -168,6 +168,11 @@ function renderDevices() {
     name.value = d.name;
     OS.forEach((l, i) => os.append(new Option(l, i, false, i === d.os)));
     const [save, del] = row.querySelectorAll("button");
+    if (d.usb) {
+      del.hidden = true;
+      row.append(Object.assign(document.createElement("p"), { className: "d14n-hint",
+        textContent: "Fest eingebaut: Kabel an die Buchse „USB“ des Boards und an das Zielgerät (Handy ggf. per OTG)." }));
+    }
     save.onclick = () => act("/device" + q({ id: d.id, name: name.value, os: os.value, tempo: d.tempo }));
     del.onclick = () => confirmDelete(d) && act("/device/delete" + q({ id: d.id }));
     box.append(row);

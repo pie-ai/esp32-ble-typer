@@ -8,7 +8,7 @@ use std::{
 
 use typer_layout::{resolve, Class, Os, Special};
 
-use crate::ble_kbd::Keyboard;
+use crate::output::Output;
 
 /// Maximum text size accepted for one job (bytes of UTF-8).
 pub const MAX_TEXT: usize = 32 * 1024;
@@ -20,7 +20,7 @@ const HOLD_MS: [u64; 3] = [30, 10, 4];
 pub enum Phase {
     Idle,
     Typing,
-    /// BLE link lost mid-job; continues only on explicit resume.
+    /// Target link lost mid-job (BLE disconnect or USB unplugged); continues only on explicit resume.
     Paused,
     Done,
     Cancelled,
@@ -73,7 +73,7 @@ pub struct Progress {
 pub struct Typer {
     job: Mutex<Job>,
     wake: Condvar,
-    kb: Arc<Keyboard>,
+    kb: Arc<Output>,
 }
 
 pub fn hold_for(tempo: u8) -> Duration {
@@ -81,7 +81,7 @@ pub fn hold_for(tempo: u8) -> Duration {
 }
 
 impl Typer {
-    pub fn new(kb: Arc<Keyboard>) -> anyhow::Result<Arc<Self>> {
+    pub fn new(kb: Arc<Output>) -> anyhow::Result<Arc<Self>> {
         let typer = Arc::new(Self {
             job: Mutex::new(Job {
                 phase: Phase::Idle,
