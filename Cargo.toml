@@ -22,9 +22,18 @@ esp-idf-svc = "0.54"
 esp32-nimble = "0.14"
 typer-layout = { path = "layout" }
 
+[lints.rust]
+# Chip cfgs set by esp-idf-sys (`#[cfg(esp32s3)]` for the USB keyboard)
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(esp32)", "cfg(esp32s3)"] }
+
 [build-dependencies]
 embuild = "0.33"
 
 # mDNS responder (typer.local) is an ESP-IDF managed component
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "espressif/mdns", version = "1.*" }
+
+# TinyUSB for the USB keyboard; the wrapper component only adds it when building for the ESP32-S3
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/usb_hid"]
+bindings_header = "components/usb_hid/bindings.h"

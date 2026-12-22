@@ -1,6 +1,8 @@
 mod ble_kbd;
 mod settings;
 mod typer;
+#[cfg(esp32s3)]
+mod usb_kbd;
 mod web;
 mod wifi;
 
@@ -70,6 +72,10 @@ fn main() -> anyhow::Result<()> {
     let _http = web::start(keyboard.clone(), typer, settings.clone(), network.net.clone(), password)?;
     log::info!("ready: http://{ip} / http://{}.local", wifi::HOSTNAME);
     log_heap();
+
+    // USB keyboard on the native port (plan phase 2; not used for typing yet)
+    #[cfg(esp32s3)]
+    usb_kbd::start()?;
 
     // Persist what the BLE callbacks report (NVS access stays on this thread).
     for event in rx {

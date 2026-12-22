@@ -1,2 +1,7 @@
 # ESP32-S3 N16R8 (DevKitC-1 style): 16 MB flash
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# USB keyboard (TinyUSB on the native USB port): one HID interface
+CONFIG_TINYUSB_HID_COUNT=1
+# TinyUSB takes over the native USB PHY, so the log stays on UART0 (the COM socket) only
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
