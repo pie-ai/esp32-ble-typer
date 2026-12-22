@@ -1,7 +1,11 @@
 /target
 /.embuild
 /sdkconfig
-/wifi_pass.txt
 /layout/target
 /layout/Cargo.lock
+# Tools installed by deploy.sh and its build output
+/.tools
+/dist
+# Obsolete secret files of the former flash.sh; keep them out of git
+/wifi_pass.txt
 /home_wifi.txt

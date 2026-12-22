@@ -8,7 +8,7 @@ s3-run = "run --release --target xtensa-esp32s3-espidf"
 
 [target.xtensa-esp32-espidf]
 linker = "ldproxy"
-runner = "espflash flash --monitor --port /dev/cu.usbserial-01D7DAA7"
+runner = "espflash flash --monitor" # asks for the port
 rustflags = ["--cfg", "espidf_time64"]
 
 [target.xtensa-esp32s3-espidf]

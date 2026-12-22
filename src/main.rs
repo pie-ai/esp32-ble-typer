@@ -24,7 +24,7 @@ use output::Output;
 use settings::{Settings, Target};
 use typer::Typer;
 
-/// How long BOOT must be held at power-up to restore the baked-in password and home Wi-Fi.
+/// How long BOOT must be held at power-up to reset the device password and home Wi-Fi.
 const RESET_HOLD: Duration = Duration::from_secs(5);
 
 fn log_heap() {
@@ -37,6 +37,7 @@ fn main() -> anyhow::Result<()> {
     // Required for ESP-IDF runtime patches to be linked in.
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
+    log::info!("BLE-Typer firmware {}", env!("CARGO_PKG_VERSION"));
 
     let peripherals = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
@@ -54,12 +55,14 @@ fn main() -> anyhow::Result<()> {
             }
             if start.elapsed() >= RESET_HOLD {
                 settings.reset_network()?;
-                log::warn!("password and home Wi-Fi reset to the baked-in defaults");
+                log::warn!("password and home Wi-Fi reset, a new password follows");
             }
         }
     }
 
-    let password = settings.wifi_pass();
+    let password = settings.wifi_pass()?;
+    // Read by `deploy.sh password`: the serial port requires physical access to the device.
+    log::warn!("DEVICE-PASSWORD: {password}");
     let network = wifi::start(peripherals.modem, sysloop, nvs, &password, settings.sta())?;
     let _mdns = wifi::start_mdns()?;
 

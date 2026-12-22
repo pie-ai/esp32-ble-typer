@@ -8,11 +8,9 @@ const KEY_TARGET: &str = "target";
 const KEY_STA_SSID: &str = "sta_ssid";
 const KEY_STA_PASS: &str = "sta_pass";
 
-/// Password baked in at build time (see build.rs).
-pub const DEFAULT_WIFI_PASS: &str = env!("WIFI_PASS");
-/// Home Wi-Fi baked in at build time (see build.rs); empty SSID = none.
-const DEFAULT_STA_SSID: &str = env!("HOME_SSID");
-const DEFAULT_STA_PASS: &str = env!("HOME_PASS");
+/// Characters of a generated device password (no look-alikes such as 0/O, 1/l/I).
+const PASS_CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const PASS_LEN: usize = 16;
 
 /// BLE identity address of a bonded device (big-endian bytes).
 pub type DeviceId = [u8; 6];
@@ -90,24 +88,30 @@ impl Settings {
         self.nvs.get_str(key, &mut buf).ok().flatten().map(str::to_string)
     }
 
-    /// Device password (access point + web UI login): the one changed via the web UI, otherwise the
-    /// baked-in default.
-    pub fn wifi_pass(&self) -> String {
-        self.get(KEY_WIFI_PASS).unwrap_or_else(|| DEFAULT_WIFI_PASS.to_string())
+    /// Device password (access point + web UI login). Generated randomly and stored on first boot
+    /// (and after a reset); the firmware contains no password.
+    pub fn wifi_pass(&self) -> anyhow::Result<String> {
+        if let Some(pass) = self.get(KEY_WIFI_PASS) {
+            return Ok(pass);
+        }
+        // esp_random is a true RNG while the radio is on; before that it relies on the bootloader's
+        // entropy source, which is enabled by default.
+        let pass: String = (0..PASS_LEN)
+            .map(|_| PASS_CHARS[unsafe { esp_idf_svc::sys::esp_random() } as usize % PASS_CHARS.len()] as char)
+            .collect();
+        self.set_wifi_pass(&pass)?;
+        log::warn!("new device password generated");
+        Ok(pass)
     }
 
     pub fn set_wifi_pass(&self, pass: &str) -> anyhow::Result<()> {
         Ok(self.nvs.set_str(KEY_WIFI_PASS, pass)?)
     }
 
-    /// Home Wi-Fi (SSID, password) to join: the one set via the web UI, otherwise the baked-in one.
-    /// None when no SSID is configured.
+    /// Home Wi-Fi (SSID, password) to join, as set via the web UI. None when no SSID is configured.
     pub fn sta(&self) -> Option<(String, String)> {
-        let (ssid, pass) = match self.get(KEY_STA_SSID) {
-            Some(ssid) => (ssid, self.get(KEY_STA_PASS).unwrap_or_default()),
-            None => (DEFAULT_STA_SSID.to_string(), DEFAULT_STA_PASS.to_string()),
-        };
-        (!ssid.is_empty()).then_some((ssid, pass))
+        let ssid = self.get(KEY_STA_SSID).filter(|s| !s.is_empty())?;
+        Some((ssid, self.get(KEY_STA_PASS).unwrap_or_default()))
     }
 
     /// Stores the home Wi-Fi; an empty SSID disables it (access point only).
@@ -117,7 +121,7 @@ impl Settings {
         Ok(())
     }
 
-    /// Drops the device password and home Wi-Fi set via the web UI, so the baked-in defaults apply.
+    /// Forgets the device password and home Wi-Fi; a new password is generated on the next boot.
     pub fn reset_network(&self) -> anyhow::Result<()> {
         self.nvs.remove(KEY_WIFI_PASS)?;
         self.nvs.remove(KEY_STA_SSID)?;
