@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build and flash the BLE-Typer firmware, interactively.
 #
-#   ./flash.sh            asks for port, Wi-Fi password and options
+#   ./flash.sh            asks for port, Wi-Fi password and options; the board type (ESP32 or
+#                         ESP32-S3) is detected on the chosen port
 #   ./flash.sh --monitor  additionally opens the serial monitor after flashing (Ctrl+C to quit)
 #
-# Steps: check tools -> serial port -> device password -> home Wi-Fi -> options -> build + flash.
+# Steps: check tools -> serial port + board -> device password -> home Wi-Fi -> options -> build + flash.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,7 +26,7 @@ source "$HOME/export-esp.sh"
 echo "ok"
 
 # --- 2. Serial port ---------------------------------------------------------
-say "2/6  Seriellen Port wählen"
+say "2/6  Seriellen Port wählen und Board erkennen"
 ports=()
 for p in /dev/cu.usbserial* /dev/cu.usbmodem* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial* /dev/ttyUSB* /dev/ttyACM*; do
   [[ -e "$p" ]] && ports+=("$p")
@@ -39,6 +40,15 @@ else
   PS3="Nummer eingeben: "
   select port in "${ports[@]}"; do [[ -n "${port:-}" ]] && break; done
 fi
+
+# Board type from the chip itself; the S3 must be connected via its COM/UART socket.
+chip="$(espflash board-info --non-interactive --port "$port" 2>/dev/null | sed -n 's/^Chip type: *\([a-z0-9]*\).*/\1/p')"
+case "$chip" in
+  esp32)   target="xtensa-esp32-espidf";   echo "Board: ESP32 (klassisch, nur Bluetooth)" ;;
+  esp32s3) target="xtensa-esp32s3-espidf"; echo "Board: ESP32-S3" ;;
+  "")      fail "Kein Chip an $port erkannt. Beim ESP32-S3 das Kabel an die Buchse „COM“/„UART“ stecken." ;;
+  *)       fail "Chip „$chip“ wird nicht unterstützt (nur esp32 und esp32s3)." ;;
+esac
 
 # --- 3. Wi-Fi password ------------------------------------------------------
 say "3/6  Gerätepasswort (eigener Hotspot + Anmeldung in der WebUI, wird eingebacken)"
@@ -108,12 +118,12 @@ read -r -p "Werkseinstellungen herstellen (Passwort, Kopplungen, Geräte lösche
 # --- 5. Build + flash -------------------------------------------------------
 say "6/6  Bauen und flashen"
 unset WIFI_PASS HOME_SSID HOME_PASS # build.rs reads wifi_pass.txt and home_wifi.txt
-cargo build --release
+cargo build --release --target "$target"
 if [[ "$erase" =~ ^[jJyY]$ ]]; then
   echo "Lösche den kompletten Flash …"
   espflash erase-flash --port "$port"
 fi
-espflash flash --port "$port" target/xtensa-esp32-espidf/release/esp32-ble-typer
+espflash flash --port "$port" "target/$target/release/esp32-ble-typer"
 
 say "Fertig."
 if [[ -n "$home_ssid" ]]; then

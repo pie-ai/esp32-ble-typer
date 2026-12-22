@@ -18,7 +18,8 @@ Classic ESP32 (rev v1.0, 4 MB flash) with a CP2104 USB-UART bridge, port `/dev/c
    ./flash.sh             # or: ./flash.sh --monitor   (serial log afterwards, quit with Ctrl+C)
    ```
 3. The script asks for:
-   - the **serial port** (picked automatically if there is only one),
+   - the **serial port** (picked automatically if there is only one); the board type (ESP32 or
+     ESP32-S3) is detected from the chip. On the ESP32-S3 use the socket labelled **COM**/**UART**,
    - the **device password** (own access point + web UI login): keep the current one, generate a
      random one, or type your own (stored in the gitignored `wifi_pass.txt`),
    - the optional **home Wi-Fi** (SSID + password, stored in the gitignored `home_wifi.txt`),
