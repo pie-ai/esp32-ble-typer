@@ -110,3 +110,9 @@ Select "USB" as target device in the web UI and connect the socket labelled USB 
 (phones need a USB-OTG adapter or a USB-C-to-C cable). Set the target OS of the USB device to match
 the host and the host's hardware keyboard layout to German. macOS asks once whether to allow the new
 accessory. Unplugging during a job pauses it; "Fortsetzen" continues after plugging in again.
+
+## License
+
+MIT or Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE) and
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
